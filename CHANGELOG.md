@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.2.1
+
+Inventory is now part of the regular release. Use it to track equipment, collections, supplies, or stock. Start with a name and a quantity, then add details as you need them.
+
+- Select **Scan barcode** in Inventory. Use a USB or Bluetooth scanner in keyboard mode, or type or paste a code. The capture tools also take codes from a camera, image file, clipboard image, screen snip, or folder of images. Review captured codes before applying them. **Look up** finds an item, and **Add quantity** or **Remove quantity** records a change.
+- Search, Show, and Sort by line up across the page. The item and selection counts sit together above the list, including when no items are selected.
+- Import or export Excel and CSV with your own column mapping. Link an Excel workbook for two-way sync, review conflicting edits before applying them, and print labels for multiple items at once.
+- vCard QR codes now use the line endings contact readers expect. The contact form also leaves out empty optional fields. This fixes the QR payload reported in [#40](https://github.com/MarkHopper24/barcodrod.io/issues/40).
+
+Windows installers are available for x64 and Arm64.
+
 ## v2.2.0-experimental.1
 
 This experimental build adds an Inventory workspace alongside Read, Create, and History. It supports personal belongings, collections, equipment, supplies, and business inventory.

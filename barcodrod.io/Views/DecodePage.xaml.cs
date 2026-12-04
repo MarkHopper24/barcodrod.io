@@ -1,3 +1,4 @@
+using barcodrod.io.Contracts.Services;
 using barcodrod.io.Helpers;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -53,7 +54,6 @@ public partial class DecodePage : Page
     private double? frameCount;
     private Bitmap? lastDecoded;
     private string? lastDecodedType;
-    private StreamWriter? sw;
     private LauncherOptions? _launcherOptions;
     private StorageFile? currentLogPath;
     private StorageFolder? localFolder;
@@ -63,6 +63,8 @@ public partial class DecodePage : Page
     private VideoCaptureDevice? _directShowVideoDevice;
     private int _isProcessingDirectShowFrame;
     private Task? _cameraInitializationTask;
+    private InventoryCaptureRequest? _inventoryCapture;
+    private List<string> _inventoryBatchCodes = [];
 
     private static readonly HashSet<string> SupportedImageExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -378,8 +380,11 @@ public partial class DecodePage : Page
             }
 
             DidDecodeSucceed(0);
-            _ = AutoCopyIfEnabled(result);
-            _ = AutoLaunchUrlIfEnabled(result);
+            if (_inventoryCapture == null)
+            {
+                _ = AutoCopyIfEnabled(result);
+                _ = AutoLaunchUrlIfEnabled(result);
+            }
 
             if (IsWifiCode(result))
                 ClearTagsButton.Visibility = Visibility.Visible;
@@ -490,6 +495,10 @@ public partial class DecodePage : Page
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
+        _inventoryCapture = e.Parameter as InventoryCaptureRequest;
+        var captureVisibility = _inventoryCapture == null ? Visibility.Collapsed : Visibility.Visible;
+        InventoryCaptureControls.Visibility = captureVisibility;
+        CaptureResultChanged(TxtActivityLog, null);
         if (_cameraInitializationTask != null)
         {
             try { await _cameraInitializationTask; } catch { }
@@ -508,6 +517,37 @@ public partial class DecodePage : Page
                 DecodeFromFile(imagePath);
             }
         }
+    }
+
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        TeachingTip.IsOpen = false;
+        _inventoryCapture = null;
+        base.OnNavigatedFrom(e);
+    }
+
+    private void CaptureResultChanged(object sender, TextChangedEventArgs? e)
+    {
+        if (UseInventoryCodeButton != null && sender is TextBox resultBox)
+            UseInventoryCodeButton.IsEnabled = _inventoryCapture != null && InventoryCaptureRequest.IsValidCode(resultBox.Text);
+    }
+
+    private void CancelInventoryCapture(object sender, RoutedEventArgs e) =>
+        App.GetService<INavigationService>().GoBack();
+
+    private void UseInventoryCode(object sender, RoutedEventArgs e)
+    {
+        if (InventoryCaptureRequest.IsValidCode(TxtActivityLog.Text))
+            ReturnToInventory([TxtActivityLog.Text.Trim()]);
+    }
+
+    private void UseInventoryBatch(object sender, RoutedEventArgs e) => ReturnToInventory(_inventoryBatchCodes.ToArray());
+
+    private void ReturnToInventory(IReadOnlyList<string> codes)
+    {
+        if (_inventoryCapture == null || codes.Count == 0) return;
+        _inventoryCapture.ReturnCodes(codes);
+        App.GetService<INavigationService>().GoBack();
     }
 
     private bool TryExtractLaunchImagePath(string argument, out string imagePath)
@@ -1615,30 +1655,47 @@ public partial class DecodePage : Page
 
     private async void DecodeFromClipboard(object sender, RoutedEventArgs e)
     {
-        var clipboardContent = Clipboard.GetContent();
-        if (clipboardContent.Contains(StandardDataFormats.Bitmap))
+        try
         {
+            var clipboardContent = Clipboard.GetContent();
+            if (!clipboardContent.Contains(StandardDataFormats.Bitmap))
+            {
+                ShowCaptureError("Copy a barcode image to the clipboard first.");
+                return;
+            }
             var data = await clipboardContent.GetBitmapAsync();
-            var bit = await data.OpenReadAsync();
-            var stream = bit.AsStreamForRead();
-            var bitmap = new Bitmap(stream);
-            var result = DecodeBitmap(bitmap);
-            if (result != null)
-            {
-                TxtActivityLog.Text = result;
-                result.GetType().ToString();
-                BitmapToImageSource(bitmap);
-
-                DidDecodeSucceed(0);
-                var Uri = await IsResultURI();
-                if (Uri == true) OpenTextWithButton.IsEnabled = true;
-            }
-            else
-            {
-                DidDecodeSucceed(1);
-                BarcodeViewer.Source = null;
-            }
+            using var bit = await data.OpenReadAsync();
+            using var stream = bit.AsStreamForRead();
+            using var source = new Bitmap(stream);
+            await ShowDecodedImageAsync(new Bitmap(source));
         }
+        catch (Exception ex) when (ex is ArgumentException or IOException or ExternalException)
+        {
+            Log($"Cannot read clipboard image: {ex.Message}");
+            ShowCaptureError("The clipboard image could not be opened.");
+        }
+    }
+
+    private void ShowCaptureError(string message)
+    {
+        DidDecodeSucceed(1);
+        ScanResult.Title = "Capture unavailable";
+        ScanResult.Message = message;
+        BarcodeViewer.Source = null;
+    }
+
+    private async Task ShowDecodedImageAsync(Bitmap bitmap)
+    {
+        var result = DecodeBitmap(bitmap);
+        if (result == null)
+        {
+            bitmap.Dispose();
+            BarcodeViewer.Source = null;
+            return;
+        }
+        TxtActivityLog.Text = result;
+        BitmapToImageSource(bitmap);
+        OpenTextWithButton.IsEnabled = await IsResultURI();
     }
 
     private void PasteKeyboardAccelerator_Invoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator sender, Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs args)
@@ -1756,22 +1813,14 @@ public partial class DecodePage : Page
 
         if (file != null)
         {
-            var bitmap = new Bitmap(file.Path);
-            var result = DecodeBitmap(bitmap);
-            if (result != null)
+            try
             {
-                DidDecodeSucceed(0);
-                TxtActivityLog.Text = result;
-                BitmapToImageSource(bitmap);
-                if (await IsResultURI() == true)
-                    OpenTextWithButton.IsEnabled = true;
-                else
-                    OpenTextWithButton.IsEnabled = false;
+                await ShowDecodedImageAsync(new Bitmap(file.Path));
             }
-            else
+            catch (Exception ex) when (ex is ArgumentException or IOException or ExternalException)
             {
-                DidDecodeSucceed(1);
-                BarcodeViewer.Source = null;
+                Log($"Cannot read image: {ex.Message}");
+                ShowCaptureError("The selected image could not be opened.");
             }
         }
     }
@@ -1968,189 +2017,106 @@ public partial class DecodePage : Page
 
     private async void BulkDecode(object sender, RoutedEventArgs e)
     {
-        OpenCsv.IsEnabled = false;
-        //KillBulkDecode();
-        var decodedCount = 0;
-        var noBarCodeCount = 0;
-        var fileCount = 0;
-        FailedDecodeProgressStat.Text = "";
-
         ImageFolderButton.IsEnabled = false;
-        if (TeachingTip.IsOpen == true)
-        {
-            KillBulkDecode();
-            return;
-        }
-
-
-        //ImageFolderButton.IsEnabled = false;
-        SaveCsv.IsEnabled = false;
-        progressRing.IsActive = false;
-        progressRing.Value = 0;
         TeachingTip.IsOpen = false;
+        UseInventoryBatchButton.Visibility = Visibility.Collapsed;
+        SaveCsv.IsEnabled = false;
+        OpenCsv.IsEnabled = false;
+        _inventoryBatchCodes.Clear();
 
-        StorageFile file;
-
-        var folderPicker = new FolderPicker();
-
-        //Get the Window's HWND
-        var hwnd = App.MainWindow.As<IWindowNative>().WindowHandle;
-
-        //Make folder Picker work in Win32
-
-        var initializeWithWindow = folderPicker.As<IInitializeWithWindow>();
-        initializeWithWindow.Initialize(hwnd);
-        folderPicker.FileTypeFilter.Add("*");
-
-        var folder = await folderPicker.PickSingleFolderAsync();
-
-
-        if (folder == null)
+        try
         {
-            ImageFolderButton.IsEnabled = true;
-            return;
-        }
-
-        string[] extensions = { ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".gif", ".heif", ".hiec" };
-        var filePaths = Directory.GetFiles(folder.Path)
-            .Where(file => extensions.Contains(Path.GetExtension(file).ToLower())).ToArray();
-
-        fileCount = filePaths.Length;
-        if (fileCount == 0)
-        {
-            DidDecodeSucceed(4);
-            return;
-        }
-
-        TeachingTip.Title = "Decoding...";
-        progressRing.Minimum = 0;
-        progressRing.Maximum = fileCount - 1;
-        TeachingTip.IsOpen = true;
-        progressRing.IsActive = true;
-        var result = string.Empty;
-        var ScanResult = string.Empty;
-
-        var csv = await (await AppPaths.GetLocalFolderAsync()).CreateFileAsync("temp.csv",
-            CreationCollisionOption.ReplaceExisting);
-        var csvPath = csv.Path;
-
-        sw = new StreamWriter(csvPath);
-        sw.AutoFlush = true;
-        sw.WriteLine("File Name,Barcode Type,Decoded Result");
-
-        foreach (var filePath in filePaths)
-        {
-            var error = "";
-            if (TeachingTip.IsOpen == false)
+            var picker = new Microsoft.Windows.Storage.Pickers.FolderPicker(App.MainWindow.AppWindow.Id)
             {
-                KillBulkDecode();
+                CommitButtonText = "Decode folder"
+            };
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder == null || !IsLoaded) return;
+
+            var files = Directory.EnumerateFiles(folder.Path)
+                .Where(path => SupportedImageExtensions.Contains(Path.GetExtension(path)))
+                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (files.Length == 0)
+            {
+                DidDecodeSucceed(4);
                 return;
             }
 
-            result = string.Empty;
-            ScanResult = string.Empty;
-            try
-            {
-                file = await StorageFile.GetFileFromPathAsync(filePath);
-            }
-            catch (Exception ex)
-            {
-                error = ex.Message;
-                Log(ex.ToString());
-                Log(ex.GetBaseException().ToString());
-                Log(ex.Message);
-                continue;
-            }
+            ScanResult.IsOpen = false;
+            TeachingTip.Title = "Decoding images…";
+            progressRing.Maximum = files.Length;
+            progressRing.Value = 0;
+            progressRing.IsActive = true;
+            TotalFiles.Text = $"0 / {files.Length:N0} images decoded";
+            FailedDecodeProgressStat.Visibility = Visibility.Collapsed;
+            TeachingTip.IsOpen = true;
 
-            if (error == "")
+            var csv = await (await AppPaths.GetLocalFolderAsync()).CreateFileAsync("temp.csv", CreationCollisionOption.ReplaceExisting);
+            using var writer = new StreamWriter(csv.Path);
+            await writer.WriteLineAsync("File Name,Barcode Type,Decoded Result");
+            var batchReader = new BarcodeReader { AutoRotate = true, Options = reader!.Options };
+            var decodedCount = 0;
+            var failedCount = 0;
+
+            foreach (var file in files)
             {
-                var bitmap = new Bitmap(file.Path);
-                var decoded = reader.Decode(bitmap);
+                if (!TeachingTip.IsOpen) return;
+
+                var decoded = await Task.Run(() => DecodeBatchImage(batchReader, file));
+                if (!TeachingTip.IsOpen) return;
+
                 if (decoded == null)
                 {
-                    error = "BARCODE NOT FOUND";
-                    noBarCodeCount += 1;
-
-                    result = error;
-                    ScanResult = "NONE";
+                    failedCount++;
                 }
                 else
                 {
-                    result = decoded.Text;
-                    ScanResult = decoded.BarcodeFormat.ToString();
-                    decodedCount += 1;
+                    decodedCount++;
+                    if (_inventoryCapture != null && InventoryCaptureRequest.IsValidCode(decoded.Text))
+                        _inventoryBatchCodes.Add(decoded.Text.Trim());
                 }
 
-                TotalFiles.Text = decodedCount + "/" + fileCount + " images decoded 🤠";
-
-                //DecodeProgressStat.Text = decodedCount + " file(s) succesfully decoded.";
-                if (noBarCodeCount > 0)
-                {
-                    FailedDecodeProgressStat.Text = "Unable to decode " + noBarCodeCount +
-                                                    " image(s). These have been logged in the .CSV output.";
-                    FailedDecodeProgressStat.Visibility = Visibility.Visible;
-                }
-                else if (noBarCodeCount == 0)
-                {
-                    FailedDecodeProgressStat.Visibility = Visibility.Collapsed;
-                }
-
-                bitmap.Dispose();
+                await writer.WriteLineAsync(string.Join(",", CsvField(Path.GetFileName(file)),
+                    CsvField(decoded?.BarcodeFormat.ToString() ?? "NONE"), CsvField(decoded?.Text ?? "BARCODE NOT FOUND")));
+                progressRing.Value = decodedCount + failedCount;
+                TotalFiles.Text = $"{decodedCount:N0} / {files.Length:N0} images decoded";
             }
 
-
-            progressRing.Value = decodedCount + noBarCodeCount;
-            sw.WriteLine(file.Name + "," + ScanResult + "," + result);
+            TeachingTip.Title = "Decoding complete";
+            FailedDecodeProgressStat.Text = $"{failedCount:N0} images could not be decoded. See the CSV for details.";
+            FailedDecodeProgressStat.Visibility = failedCount == 0 ? Visibility.Collapsed : Visibility.Visible;
+            UseInventoryBatchButton.Visibility = _inventoryBatchCodes.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            SaveCsv.IsEnabled = true;
         }
-
-        TeachingTip.Title = "Complete";
-        if (noBarCodeCount >= 1)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ExternalException)
         {
+            TeachingTip.IsOpen = false;
+            Log($"Bulk decode failed: {ex.Message}");
+            ShowCaptureError("Could not decode this folder. Check that it is available and try again.");
         }
-
-        SaveCsv.IsEnabled = true;
-        sw.Dispose();
-        sw.Close();
-        ImageFolderButton.IsEnabled = true;
-    }
-
-    [ComImport]
-    [Guid("3E68D4BD-7135-4D10-8018-9FB6D9F33FA1")]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    public interface IInitializeWithWindow
-    {
-        void Initialize(IntPtr hwnd);
-    }
-
-    [ComImport]
-    [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    [Guid("EECDBF0E-BAE9-4CB6-A68E-9598E1CB57BB")]
-    internal interface IWindowNative
-    {
-        IntPtr WindowHandle { get; }
-    }
-
-    private async void KillBulkDecode()
-    {
-        FailedDecodeProgressStat.Text = "";
-        //DecodeProgressStat.Text = "";
-        sw.Close();
-        SaveCsv.IsEnabled = false;
-        progressRing.Value = 0;
-        progressRing.Minimum = 0;
-        progressRing.Maximum = 0;
-        progressRing.IsActive = false;
-        ImageFolderButton.IsEnabled = true;
-
-
-        var tempCSVExists = await (await AppPaths.GetLocalFolderAsync()).TryGetItemAsync("temp.csv");
-
-        if (tempCSVExists != null)
+        finally
         {
-            var csv = await (await AppPaths.GetLocalFolderAsync()).GetFileAsync("temp.csv");
-            await csv.DeleteAsync();
+            progressRing.IsActive = false;
+            ImageFolderButton.IsEnabled = true;
         }
     }
+
+    private ZXing.Result? DecodeBatchImage(BarcodeReader batchReader, string file)
+    {
+        try
+        {
+            using var bitmap = new Bitmap(file);
+            return batchReader.Decode(bitmap);
+        }
+        catch (Exception ex) when (ex is ArgumentException or IOException or ExternalException)
+        {
+            Log($"Cannot decode {Path.GetFileName(file)}: {ex.Message}");
+            return null;
+        }
+    }
+
+    private static string CsvField(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
 
     private async Task<string> BulkDecodePicker()
     {

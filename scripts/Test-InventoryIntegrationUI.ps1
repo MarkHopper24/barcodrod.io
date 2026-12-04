@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$DataDirectory,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string]$Python,
+    [string]$PrimaryOutputDirectory,
     [int]$StartAt = 1
 )
 $ErrorActionPreference = 'Stop'
@@ -14,7 +15,10 @@ Ui @('wait-for','InventoryNew','-w',"$mainHwnd",'-p','IsEnabled','--value','True
 Ui @('invoke','InventoryExcelTools','--action','expand','-w',"$mainHwnd") | Out-Null
 function Edit-Workbook([string]$Name, [string]$Quantity = 'keep') {
     $path = (Inventory-Data).Excel.Path
-    if (!$path -or $path -notlike '*\artifacts\ux-review-*\e2e-results-*\inventory.xlsx') { throw 'Expected the isolated E2E workbook.' }
+    $isolatedWorkbook = if ($PrimaryOutputDirectory) { Join-Path ([IO.Path]::GetFullPath($PrimaryOutputDirectory)) 'inventory.xlsx' }
+    if (!$path -or ($PrimaryOutputDirectory -and $path -ne $isolatedWorkbook) -or (!$PrimaryOutputDirectory -and $path -notlike '*\artifacts\ux-review-*\e2e-results-*\inventory.xlsx')) {
+        throw 'Expected the isolated E2E workbook.'
+    }
     $program = @'
 import sys
 from openpyxl import load_workbook
@@ -31,7 +35,7 @@ Run-Test 'Excel edits merge, same-field conflicts stop, and resolution preserves
     Edit-Workbook 'Studio item renamed in Excel'
     Invoke-UI 'InventorySync'; Wait-UI 'InventoryStatus' -Value 'synchronized'
     if (((Inventory-Data).Items | Where-Object SKU -eq $code).Name -ne 'Studio item renamed in Excel') { throw 'Excel name edit was not imported.' }
-    Scan $code; Invoke-UI 'InventoryStock'; Set-UI 'StockAmount' '1'; Invoke-UI 'PrimaryButton'; Wait-UI 'InventoryStatus' -Value 'Add quantity recorded'
+    Find-Item $code; Invoke-UI 'InventoryStock'; Set-UI 'StockAmount' '1'; Invoke-UI 'PrimaryButton'; Wait-UI 'InventoryStatus' -Value 'Add quantity recorded'
     Edit-Workbook 'Studio item renamed in Excel' '20'
     Invoke-UI 'InventorySync'; Wait-UI 'InventoryStatus' -Value 'Sync stopped'
     if (((Inventory-Data).Items | Where-Object SKU -eq $code).Quantity -ne 13.5) { throw 'A conflict overwrote local quantity.' }
@@ -63,7 +67,8 @@ Run-Test 'Create, print, read from an image, and manage History work through nat
     Invoke-UI 'EncodePrint'
     $print = (@(Ui @('list-windows','-a',"$AppPid",'--json') | ConvertFrom-Json) | Where-Object title -match 'Print labels' | Select-Object -First 1).hwnd
     Wait-UI 'LabelSummary' $print '1 label'; Invoke-UI 'LabelClose' $print
-    Invoke-UI 'SaveImageButton'; $png = Join-Path $OutputDirectory ('roundtrip-code-' + [guid]::NewGuid().ToString('N') + '.png'); Picker $png 'Save'
+    Invoke-UI 'SaveImageButton'; $script:roundtripPng = Join-Path $OutputDirectory ('roundtrip-code-' + [guid]::NewGuid().ToString('N') + '.png'); Picker $roundtripPng 'Save'
+    $png = $roundtripPng
     for ($attempt = 0; $attempt -lt 50 -and (!(Test-Path -LiteralPath $png) -or (Get-Item -LiteralPath $png).Length -eq 0); $attempt++) { Start-Sleep -Milliseconds 100 }
     if (!(Test-Path -LiteralPath $png) -or (Get-Item -LiteralPath $png).Length -eq 0) { throw 'Barcode image was not saved.' }
     Invoke-UI 'Read'; Wait-UI 'DecodeFromFileButton'; Invoke-UI 'DecodeFromFileButton'; Picker $png 'Open'; Wait-UI 'TxtActivityLog' -Value $code
@@ -76,19 +81,33 @@ Run-Test 'Create, print, read from an image, and manage History work through nat
     Wait-UI 'LabelSummary' $print 'label'; Invoke-UI 'LabelClose' $print
     Invoke-UI 'DeleteFromHistoryButton'; Wait-UI 'PrimaryButton' -Value 'Delete'; Invoke-UI 'CloseButton'; Ui @('wait-for','PrimaryButton','--gone','-w',"$mainHwnd",'-t','4000') | Out-Null
 }
+Run-Test 'Inventory capture uses the Read tools and returns a code without changing stock' {
+    Invoke-UI 'NavInventory'; Invoke-UI 'InventoryToggleScan'; Wait-UI 'InventoryScanCode'
+    Invoke-UI 'InventoryOpenCapture'; Wait-UI 'CancelInventoryCapture'
+    Wait-UI 'DecodeFromSnippingToolButton'; Wait-UI 'DecodeFromClipboardButton'; Wait-UI 'DirectShowButton'; Wait-UI 'ImageFolderButton'
+    Ui @('wait-for','UseInventoryCode','-w',"$mainHwnd",'-p','IsEnabled','--value','False') | Out-Null
+    $before = (Get-FileHash (Join-Path $DataDirectory 'inventory.json')).Hash
+    Invoke-UI 'DecodeFromFileButton'; Picker $roundtripPng 'Open'; Wait-UI 'TxtActivityLog' -Value $code
+    Invoke-UI 'UseInventoryCode'; Wait-UI 'InventoryScanCode' -Value $code
+    Wait-UI 'InventoryCaptureCount' -Value '1 captured code'
+    Wait-UI 'InventoryScanAction' -Value 'Look up'
+    Ui @('screenshot','-w',"$mainHwnd",'-o',(Join-Path $OutputDirectory 'inventory-capture.png')) | Out-Null
+    Invoke-UI 'InventoryApplyScan'; Wait-UI 'InventoryStatus' -Value 'Found'
+    if ($before -ne (Get-FileHash (Join-Path $DataDirectory 'inventory.json')).Hash) { throw 'Capture or lookup changed inventory.' }
+    Invoke-UI 'InventoryToggleScan'
+}
 Run-Test 'Compact layout keeps controls and recent activity available' {
-    Invoke-UI 'NavInventory'; Scan $code
+    Invoke-UI 'NavInventory'; Find-Item $code
     [InventoryReviewBounds]::SetWindowPos([IntPtr]$mainHwnd,[IntPtr]::Zero,80,80,780,820,0x14) | Out-Null
-    Ui @('invoke','InventoryTools','--action','collapse','-w',"$mainHwnd") | Out-Null
     Ui @('invoke','InventoryExcelTools','--action','collapse','-w',"$mainHwnd") | Out-Null
     Wait-UI 'InventorySearch'; Wait-UI 'InventoryFilter'; Wait-UI 'InventorySort'
     Ui @('screenshot','-w',"$mainHwnd",'-o',(Join-Path $OutputDirectory 'compact-inventory.png')) | Out-Null
-    Ui @('invoke','InventoryTools','--action','expand','-w',"$mainHwnd") | Out-Null
+    Invoke-UI 'InventoryToggleScan'
     Ui @('invoke','InventoryExcelTools','--action','expand','-w',"$mainHwnd") | Out-Null
     $listBounds = (Ui @('inspect','InventoryList','-w',"$mainHwnd",'-d','1','--json') | ConvertFrom-Json).windows.elements | Select-Object -First 1
     if ($listBounds.height -lt 80) { throw 'Expanded tools hid the item list.' }
     Ui @('screenshot','-w',"$mainHwnd",'-o',(Join-Path $OutputDirectory 'compact-tools.png')) | Out-Null
-    Ui @('invoke','InventoryTools','--action','collapse','-w',"$mainHwnd") | Out-Null
+    Invoke-UI 'InventoryToggleScan'
     Ui @('invoke','InventoryExcelTools','--action','collapse','-w',"$mainHwnd") | Out-Null
     Overflow; Invoke-UI 'InventoryDetails'; Wait-UI 'InventoryDetailContent' -Value 'Recent activity'
     Ui @('screenshot','-w',"$mainHwnd",'-o',(Join-Path $OutputDirectory 'compact-details.png')) | Out-Null

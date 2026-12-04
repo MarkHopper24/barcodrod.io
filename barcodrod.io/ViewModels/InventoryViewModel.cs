@@ -35,8 +35,8 @@ public partial class InventoryViewModel : ObservableObject
     public InventoryService Service { get; }
     public InventoryViewModel(InventoryService service)
     {
-        Service = service; Query = ""; Filter = "Active items"; Sort = "Name"; ScanAction = "Look up";
-        ScanQuantity = 1; ScanReference = ""; Status = "Add an item or import a workbook to get started.";
+        Service = service; Query = ""; Filter = "Active items"; Sort = "Name";
+        Status = "Add an item or import a workbook to get started.";
         Summary = "0 active items"; ExcelStatus = "Excel workbook: not connected";
         DetailTitle = "Choose an item"; DetailText = "Select an item to see its quantity, location, notes, and activity.";
     }
@@ -44,13 +44,9 @@ public partial class InventoryViewModel : ObservableObject
     public ObservableCollection<MovementRow> RecentMovements { get; } = [];
     public IReadOnlyList<string> Filters { get; } = ["Active items", "Below minimum", "None available", "Expired", "Expiring in 30 days", "Archived", "All items"];
     public IReadOnlyList<string> Sorts { get; } = ["Name", "Item ID", "Available quantity", "Location", "Most recently updated"];
-    public IReadOnlyList<string> ScanActions { get; } = ["Look up", "Add quantity", "Remove quantity"];
     [ObservableProperty] public partial string Query { get; set; }
     [ObservableProperty] public partial string Filter { get; set; }
     [ObservableProperty] public partial string Sort { get; set; }
-    [ObservableProperty] public partial string ScanAction { get; set; }
-    [ObservableProperty] public partial double ScanQuantity { get; set; }
-    [ObservableProperty] public partial string ScanReference { get; set; }
     [ObservableProperty] public partial string Status { get; set; }
     [ObservableProperty, NotifyPropertyChangedFor(nameof(NeedsRecovery))] public partial bool IsError { get; set; }
     [ObservableProperty, NotifyPropertyChangedFor(nameof(CanWork)), NotifyPropertyChangedFor(nameof(CanRestore))] public partial bool IsBusy { get; set; }

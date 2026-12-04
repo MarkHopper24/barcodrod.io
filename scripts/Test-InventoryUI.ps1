@@ -38,7 +38,7 @@ function Run-Test([string]$Name, [scriptblock]$Action) {
 }
 function Invoke-UI([string]$Id, [long]$Handle = $script:mainHwnd) { Ui @('invoke',$Id,'-w',"$Handle") | Out-Null }
 function Value-Target([string]$Id, [long]$Handle) {
-    if ($Id -in @('ItemQuantity','ItemReserved','ItemReorderLevel','ItemTargetStock','ItemUnitCost','ItemUnitPrice','StockAmount','LabelCopies','LabelSkip','InventoryScanQuantity')) {
+    if ($Id -in @('ItemQuantity','ItemReserved','ItemReorderLevel','ItemTargetStock','ItemUnitCost','ItemUnitPrice','StockAmount','LabelCopies','LabelSkip')) {
         $tree = Ui @('inspect',$Id,'-w',"$Handle",'-d','3','--json') | ConvertFrom-Json
         $input = @(Get-Elements $tree.windows.elements | Where-Object { $_.type -eq 'Edit' -and $_.automationId -eq 'InputBox' }) | Select-Object -First 1
         if ($input) { return $input.selector }
@@ -87,7 +87,7 @@ function Wait-UI([string]$Id, [long]$Handle = $script:mainHwnd, [string]$Value =
     Ui $arguments | Out-Null
 }
 function Inventory-Data { Get-Content -LiteralPath (Join-Path $DataDirectory 'inventory.json') -Raw | ConvertFrom-Json }
-function Scan([string]$Code, [string]$Expected = 'Found') {
+function Find-Item([string]$Code, [string]$Expected = 'Found') {
     if (!$KeyboardInput) {
         $tree = Ui @('inspect','InventorySearch','-w',"$mainHwnd",'-d','3','--json') | ConvertFrom-Json
         $input = @(Get-Elements $tree.windows.elements | Where-Object type -eq 'Edit') | Select-Object -First 1
@@ -101,6 +101,18 @@ function Scan([string]$Code, [string]$Expected = 'Found') {
     Ui @('send-keys','ctrl+a','--target','InventorySearch','-w',"$script:mainHwnd",'--via','send-input') | Out-Null
     Ui @('send-keys',$Code,'--target','InventorySearch','-w',"$script:mainHwnd",'--via','send-input') | Out-Null
     Ui @('send-keys','enter','--target','InventorySearch','-w',"$script:mainHwnd",'--via','send-input') | Out-Null
+    Wait-UI 'InventoryStatus' -Value $Expected
+}
+function Scan([string]$Code, [string]$Expected = 'Found') {
+    if ($KeyboardInput) {
+        Ui @('focus','InventoryScanCode','-w',"$mainHwnd") | Out-Null
+        Ui @('send-keys','ctrl+a','-w',"$mainHwnd",'--via','send-input') | Out-Null
+        Ui @('send-keys',$Code,'-w',"$mainHwnd",'--via','send-input') | Out-Null
+        Ui @('send-keys','enter','-w',"$mainHwnd",'--via','send-input') | Out-Null
+    } else {
+        Set-UI 'InventoryScanCode' $Code
+        Invoke-UI 'InventoryApplyScan'
+    }
     Wait-UI 'InventoryStatus' -Value $Expected
 }
 function Overflow { Invoke-UI 'MoreButton' }
@@ -172,17 +184,24 @@ Run-Test 'Edit optional fields without losing fractional stock, leading zeros or
     if ($item.Quantity -ne 8.5 -or $item.Barcode -ne '000123456789' -or $item.CustomFields.Project -ne 'Creative studio') { throw 'Stored item differs from the editor.' }
 }
 Run-Test 'Scan lookup selects record and stock receipt persists with reference' {
-    Scan $code; Invoke-UI 'InventoryStock'; Wait-UI 'StockAmount'; Set-UI 'StockAmount' '3'; Set-UI 'StockReference' 'PROJECT-QA-1'; Invoke-UI 'PrimaryButton'; Wait-UI 'InventoryStatus' -Value 'Add quantity recorded'
+    Invoke-UI 'InventoryToggleScan'; Wait-UI 'InventoryScanCode'; Scan $code; Invoke-UI 'InventoryToggleScan'
+    Invoke-UI 'InventoryStock'; Wait-UI 'StockAmount'; Set-UI 'StockAmount' '3'; Set-UI 'StockReference' 'PROJECT-QA-1'; Invoke-UI 'PrimaryButton'; Wait-UI 'InventoryStatus' -Value 'Add quantity recorded'
     $data = Inventory-Data; if ($data.Items[0].Quantity -ne 11.5 -or $data.Movements[-1].Reference -ne 'PROJECT-QA-1') { throw 'Quantity addition was not persisted correctly.' }
 }
 Run-Test 'Repeated barcode scans add and remove inventory quantities with a reference' {
-    Invoke-UI 'InventoryTools'; Select-Combo 'InventoryScanAction' 'Add quantity'; Set-UI 'InventoryScanQuantity' '2'; Set-UI 'InventoryScanReference' 'SCAN-PROJECT-1'
+    Invoke-UI 'InventoryToggleScan'; Select-Combo 'InventoryScanAction' 'Add quantity'; Set-UI 'InventoryScanQuantity' '2'; Set-UI 'InventoryScanReference' 'SCAN-PROJECT-1'
+    $before = (Get-FileHash (Join-Path $DataDirectory 'inventory.json')).Hash
+    Find-Item '000123456789'
+    Scan 'UNKNOWN-BARCODE' 'No active item matches'
+    if ($before -ne (Get-FileHash (Join-Path $DataDirectory 'inventory.json')).Hash) { throw 'Search or unmatched scan changed inventory.' }
     Scan '000123456789' 'Add quantity:'
     if ((Inventory-Data).Items[0].Quantity -ne 13.5) { throw 'An add scan did not change quantity.' }
     Select-Combo 'InventoryScanAction' 'Remove quantity'; Scan '000123456789' 'Remove quantity:'
     $data = Inventory-Data
     if ($data.Items[0].Quantity -ne 11.5 -or $data.Movements[-1].Reference -ne 'SCAN-PROJECT-1') { throw 'A remove scan did not preserve the quantity/reference.' }
-    Select-Combo 'InventoryScanAction' 'Look up'; Invoke-UI 'InventoryTools'
+    Invoke-UI 'InventoryToggleScan'; Invoke-UI 'InventoryToggleScan'
+    Wait-UI 'InventoryScanAction' -Value 'Look up'
+    Invoke-UI 'InventoryToggleScan'
 }
 Run-Test 'Excess stock issue is rejected without changing stock' {
     Invoke-UI 'InventoryStock'; Wait-UI 'StockAmount'; Select-Combo 'StockAction' 'Remove quantity'; Set-UI 'StockAmount' '100'; Invoke-UI 'PrimaryButton'; Wait-UI 'StockValidation'
@@ -222,7 +241,7 @@ Run-Test 'Connect existing Excel workbook and perform two-way sync' {
     if ((Inventory-Data).Excel.Path -ne $workbookPath -or !(Inventory-Data).Excel.LastSyncUtc) { throw 'Excel connection was not saved.' }
 }
 Run-Test 'Stock save to linked Excel workbook' {
-    Scan $code; Invoke-UI 'InventoryStock'; Set-UI 'StockAmount' '1'; Invoke-UI 'PrimaryButton'; Wait-UI 'InventoryStatus' -Value 'Add quantity recorded'
+    Find-Item $code; Invoke-UI 'InventoryStock'; Set-UI 'StockAmount' '1'; Invoke-UI 'PrimaryButton'; Wait-UI 'InventoryStatus' -Value 'Add quantity recorded'
     Invoke-UI 'InventoryExcelTools'; Invoke-UI 'InventorySaveExcel'; Wait-UI 'InventoryStatus' -Value 'Saved directly'
     if (!(Test-Path -LiteralPath ($workbookPath + '.barcodrod.bak'))) { throw 'Workbook backup was not created.' }
 }
@@ -231,14 +250,14 @@ Run-Test 'Duplicate SKU is rejected while preserving the editor' {
     if ((Inventory-Data).Items.Count -ne 1) { throw 'Duplicate SKU was persisted.' }
 }
 Run-Test 'Filters, sort, archive/restore and backup retain records and ledger' {
-    Select-Combo 'InventoryFilter' 'Below minimum'; Wait-UI 'InventorySummary' -Value '0 shown'; Select-Combo 'InventoryFilter' 'Active items'; Select-Combo 'InventorySort' 'Item ID'; Scan $code
+    Select-Combo 'InventoryFilter' 'Below minimum'; Wait-UI 'InventorySummary' -Value '0 shown'; Select-Combo 'InventoryFilter' 'Active items'; Select-Combo 'InventorySort' 'Item ID'; Find-Item $code
     Overflow; Invoke-UI 'InventoryArchive'; Invoke-UI 'PrimaryButton'; Wait-UI 'InventoryStatus' -Value 'archived'; Select-Combo 'InventoryFilter' 'Archived'; Overflow; Invoke-UI 'InventorySelectAll'; Overflow; Invoke-UI 'InventoryArchive'; Invoke-UI 'PrimaryButton'; Wait-UI 'InventoryStatus' -Value 'restored'; Select-Combo 'InventoryFilter' 'Active items'
     Overflow; Invoke-UI 'InventoryBackup'; Picker (Join-Path $OutputDirectory 'backup.json') 'Save'; Wait-UI 'InventoryStatus' -Value 'backup saved'
     if ((Inventory-Data).Items[0].Archived -or (Inventory-Data).Movements.Count -lt 3) { throw 'Archive/restore lost inventory data.' }
     Ui @('screenshot','-w',"$mainHwnd",'-o',(Join-Path $OutputDirectory 'inventory-final.png')) | Out-Null
 }
 Run-Test 'Exact counts start at the current total and reservations, usage and relocation remain consistent' {
-    Scan $code; Invoke-UI 'InventoryStock'; Wait-UI 'StockAmount'; Select-Combo 'StockAction' 'Set total quantity'; Wait-UI 'StockAmount' -Value '12.5'
+    Find-Item $code; Invoke-UI 'InventoryStock'; Wait-UI 'StockAmount'; Select-Combo 'StockAction' 'Set total quantity'; Wait-UI 'StockAmount' -Value '12.5'
     Ui @('screenshot','-w',"$mainHwnd",'-o',(Join-Path $OutputDirectory 'quantity-preview.png')) | Out-Null
     Invoke-UI 'PrimaryButton'; Wait-UI 'InventoryStatus' -Value 'Set total quantity recorded'
     foreach ($operation in @(@('Reserve quantity','3'),@('Release reservation','1'),@('Use reserved quantity','2'),@('Remove quantity','0.5'),@('Add quantity','2.5'))) {

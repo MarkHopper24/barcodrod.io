@@ -1,3 +1,4 @@
+using barcodrod.io.Core;
 using barcodrod.io.Helpers;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -251,11 +252,14 @@ public sealed partial class EncodePage : Page
                     writer.Options.Hints.Add(EncodeHintType.ERROR_CORRECTION, ErrorCorrectionLevel.H);
                 }
 
-                var barcode = writer.WriteAsBitmap(TxtActivityLog.Text);
+                var payload = writer.Format == BarcodeFormat.QR_CODE
+                    ? VCardPayload.NormalizeQrText(TxtActivityLog.Text)
+                    : TxtActivityLog.Text;
+                var barcode = writer.WriteAsBitmap(payload);
 
                 if (_logoBitmap != null && writer.Format == BarcodeFormat.QR_CODE)
                 {
-                    barcode = OverlayLogoWithVerification(barcode, _logoBitmap, TxtActivityLog.Text);
+                    barcode = OverlayLogoWithVerification(barcode, _logoBitmap, payload);
                 }
 
                 BitmapToImageSource(barcode);
@@ -264,7 +268,7 @@ public sealed partial class EncodePage : Page
                 lastEncoded = barcode;
                 SaveImageButton.IsEnabled = true;
                 PrintCodeButton.IsEnabled = true;
-                _lastEncodedText = TxtActivityLog.Text;
+                _lastEncodedText = payload;
                 CopyImageButton.IsEnabled = true;
                 ChangeBarcodeColorButton.IsEnabled = true;
                 LogoOverlayButton.IsEnabled = writer.Format == BarcodeFormat.QR_CODE;
@@ -272,7 +276,7 @@ public sealed partial class EncodePage : Page
                 EncodeError.Title = "";
                 EncodeError.IsOpen = false;
                 lastEncodedType = format;
-                addToHistory(TxtActivityLog.Text, barcode);
+                addToHistory(payload, barcode);
                 _ = SaveEncodeSettings();
             }
             catch (Exception ex)
@@ -544,17 +548,9 @@ public sealed partial class EncodePage : Page
 
     private void GeneratevCardQRCode(object sender, RoutedEventArgs e)
     {
-        var firstName = vCardFirstName.Text;
-        var lastName = vCardLastName.Text;
-        var phoneNumber = vCardPhone.Text;
-        var cellNumber = vCardCell.Text;
-        var email = vCardEmail.Text;
-        var address = vCardAddress.Text;
-        var company = vCardCompany.Text;
-        var jobTitle = vCardTitle.Text;
-        var website = vCardWebsite.Text;
-        TxtActivityLog.Text =
-            $"BEGIN:VCARD\nVERSION:3.0\nN:{lastName};{firstName};;;\nFN:{firstName} {lastName}\nTEL;TYPE=WORK,VOICE:{phoneNumber}\nTEL;TYPE=WORK,CELL:{cellNumber}\nEMAIL:{email}\nADR;TYPE=WORK,PREF:;;{address};;;\nORG:{company}\nTITLE:{jobTitle}\nURL:{website}\nEND:VCARD";
+        BarcodeSelector.SelectedItem = "QR_CODE";
+        TxtActivityLog.Text = VCardPayload.Create(vCardFirstName.Text, vCardLastName.Text, vCardPhone.Text,
+            vCardCell.Text, vCardEmail.Text, vCardAddress.Text, vCardCompany.Text, vCardTitle.Text, vCardWebsite.Text);
     }
 
     private void ShowMenu(bool isTransient)
@@ -872,7 +868,8 @@ public sealed partial class EncodePage : Page
                 bulkWriter.Options.Margin = encodeMargin;
                 bulkWriter.Options.PureBarcode = true;
 
-                var barcode = bulkWriter.WriteAsBitmap(text);
+                var payload = bulkWriter.Format == BarcodeFormat.QR_CODE ? VCardPayload.NormalizeQrText(text) : text;
+                using var barcode = bulkWriter.WriteAsBitmap(payload);
 
                 var safeFileName = string.Join("_", text.Split(Path.GetInvalidFileNameChars()));
                 if (safeFileName.Length > 80) safeFileName = safeFileName.Substring(0, 80);
@@ -880,7 +877,6 @@ public sealed partial class EncodePage : Page
                 var filePath = Path.Combine(outputFolder.Path, fileName);
 
                 barcode.Save(filePath, ImageFormat.Png);
-                barcode.Dispose();
                 encodedCount++;
             }
             catch

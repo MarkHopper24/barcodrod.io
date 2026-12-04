@@ -3,7 +3,7 @@
       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
       xmlns:vm="using:barcodrod.io.ViewModels"
       xmlns:local="using:barcodrod.io.Views"
-      Loaded="PageLoaded" SizeChanged="PageSizeChanged">
+      Loaded="PageLoaded" Unloaded="PageUnloaded" SizeChanged="PageSizeChanged">
     <Grid Margin="16,12,16,16" RowSpacing="12">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
@@ -13,13 +13,11 @@
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <StackPanel Spacing="4">
                 <TextBlock x:Uid="Inventory_Title" Text="Inventory" Style="{StaticResource TitleTextBlockStyle}"/>
-                <TextBlock Text="{x:Bind ViewModel.Summary, Mode=OneWay}" AutomationProperties.AutomationId="InventorySummary" TextWrapping="Wrap"/>
             </StackPanel>
             <ProgressRing Grid.Column="1" IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}" Width="24" Height="24"/>
         </Grid>
         <CommandBar Grid.Row="1" DefaultLabelPosition="Right" HorizontalAlignment="Stretch" IsDynamicOverflowEnabled="True"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" IsEnabled="{x:Bind ViewModel.CanWork, Mode=OneWay}">
-            <CommandBar.Content><TextBlock Text="{x:Bind ViewModel.SelectionSummary, Mode=OneWay}" Margin="12,0" VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.AutomationId="InventorySelection"/></CommandBar.Content>
             <AppBarButton Label="New item" Icon="Add" Click="NewItem" AutomationProperties.AutomationId="InventoryNew"/>
             <AppBarButton Label="Edit" Icon="Edit" Click="EditItem" IsEnabled="{x:Bind ViewModel.CanEditSelection, Mode=OneWay}" AutomationProperties.AutomationId="InventoryEdit"/>
             <AppBarButton Label="Update quantity" Icon="Switch" Click="RecordStock" IsEnabled="{x:Bind ViewModel.CanChangeQuantity, Mode=OneWay}" AutomationProperties.AutomationId="InventoryStock"/>
@@ -41,35 +39,65 @@
             </CommandBar.SecondaryCommands>
         </CommandBar>
         <Grid Grid.Row="2" ColumnSpacing="8" RowSpacing="8">
-            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <Grid.ColumnDefinitions><ColumnDefinition x:Name="SearchColumn" Width="2*"/><ColumnDefinition Width="*"/><ColumnDefinition x:Name="SortColumn" Width="*"/></Grid.ColumnDefinitions>
-            <StackPanel x:Name="SearchPanel" Spacing="4">
-            <TextBlock Text="Search or scan" Style="{StaticResource CaptionTextBlockStyle}"/>
-            <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Name, item ID, barcode, location…" QueryIcon="Find"
-                            Text="{x:Bind ViewModel.Query, Mode=TwoWay}" QuerySubmitted="ScanSubmitted" IsEnabled="{x:Bind ViewModel.CanWork, Mode=OneWay}"
-                            AutomationProperties.Name="Search or scan inventory" AutomationProperties.AutomationId="InventorySearch"/>
-            </StackPanel>
-            <ComboBox x:Name="FilterBox" Grid.Column="1" Header="Show" ItemsSource="{x:Bind ViewModel.Filters}" SelectedItem="{x:Bind ViewModel.Filter, Mode=TwoWay}"
-                      HorizontalAlignment="Stretch" AutomationProperties.Name="Filter inventory" AutomationProperties.AutomationId="InventoryFilter"/>
-            <ComboBox x:Name="SortBox" Grid.Column="2" Header="Sort by" ItemsSource="{x:Bind ViewModel.Sorts}" SelectedItem="{x:Bind ViewModel.Sort, Mode=TwoWay}"
-                      HorizontalAlignment="Stretch" AutomationProperties.Name="Sort inventory" AutomationProperties.AutomationId="InventorySort"/>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition x:Name="FilterRow" Height="0"/></Grid.RowDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <AutoSuggestBox x:Name="SearchBox" Header="Search" PlaceholderText="Name, item ID, barcode, or location" QueryIcon="Find"
+                            Text="{x:Bind ViewModel.Query, Mode=TwoWay}" QuerySubmitted="SearchSubmitted" IsEnabled="{x:Bind ViewModel.CanWork, Mode=OneWay}"
+                            VerticalAlignment="Bottom" AutomationProperties.Name="Search inventory" AutomationProperties.AutomationId="InventorySearch"/>
+            <Grid x:Name="FiltersPanel" Grid.Column="1" Grid.ColumnSpan="2" ColumnSpacing="8" VerticalAlignment="Bottom">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <ComboBox Header="Show" ItemsSource="{x:Bind ViewModel.Filters}" SelectedItem="{x:Bind ViewModel.Filter, Mode=TwoWay}"
+                          HorizontalAlignment="Stretch" AutomationProperties.Name="Filter inventory" AutomationProperties.AutomationId="InventoryFilter"/>
+                <ComboBox Grid.Column="1" Header="Sort by" ItemsSource="{x:Bind ViewModel.Sorts}" SelectedItem="{x:Bind ViewModel.Sort, Mode=TwoWay}"
+                          HorizontalAlignment="Stretch" AutomationProperties.Name="Sort inventory" AutomationProperties.AutomationId="InventorySort"/>
+            </Grid>
+            <Button x:Name="ScanButton" Grid.Column="3" Content="Scan barcode" MinWidth="116" VerticalAlignment="Bottom" Click="ToggleScan"
+                    IsEnabled="{x:Bind ViewModel.CanWork, Mode=OneWay}" AutomationProperties.AutomationId="InventoryToggleScan"/>
         </Grid>
         <ScrollViewer x:Name="ToolsScroller" Grid.Row="3" MaxHeight="280" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
         <Grid ColumnSpacing="8" RowSpacing="8">
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <Expander x:Name="ScanTools" Header="Scan shortcuts" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalAlignment="Top"
-                  AutomationProperties.AutomationId="InventoryTools" IsEnabled="{x:Bind ViewModel.CanWork, Mode=OneWay}">
-            <StackPanel Spacing="12">
-                <TextBlock Text="Scan, paste a barcode, or type an item ID in the search box, then press Enter. Look up finds an item; Add or Remove changes its quantity on every scan." TextWrapping="Wrap"/>
+        <Border x:Name="ScanPanel" Visibility="Collapsed" Padding="12" CornerRadius="8" VerticalAlignment="Top"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+            <StackPanel Spacing="8">
                 <Grid ColumnSpacing="8">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="96"/></Grid.ColumnDefinitions>
-                    <ComboBox Header="On scan" ItemsSource="{x:Bind ViewModel.ScanActions}" SelectedItem="{x:Bind ViewModel.ScanAction, Mode=TwoWay}" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="InventoryScanAction"/>
-                    <NumberBox Grid.Column="1" Header="Quantity" Value="{x:Bind ViewModel.ScanQuantity, Mode=TwoWay}" Minimum="0.001" SpinButtonPlacementMode="Compact" AutomationProperties.AutomationId="InventoryScanQuantity"/>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBox x:Name="ScanCode" Header="Barcode or item ID" PlaceholderText="Scan, type, or paste a code" KeyDown="ScanKeyDown"
+                             IsEnabled="{x:Bind ViewModel.CanWork, Mode=OneWay}" AutomationProperties.AutomationId="InventoryScanCode"/>
+                    <Button Grid.Column="1" Content="Apply" VerticalAlignment="Bottom" Click="ApplyScan"
+                            IsEnabled="{x:Bind ViewModel.CanWork, Mode=OneWay}" AutomationProperties.AutomationId="InventoryApplyScan"/>
                 </Grid>
-                <TextBox Header="Reference (optional)" Text="{x:Bind ViewModel.ScanReference, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.AutomationId="InventoryScanReference"/>
+                <TextBlock Text="Pull the trigger on a USB or Bluetooth scanner in keyboard mode with an Enter suffix. You can also type the digits under the bars." TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"/>
+                <Grid x:Name="CaptureQueueControls" Visibility="Collapsed" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock x:Name="CaptureQueueStatus" TextWrapping="Wrap" VerticalAlignment="Center"
+                               AutomationProperties.AutomationId="InventoryCaptureCount"/>
+                    <Button Grid.Column="1" Content="Skip code" Click="SkipCapturedCode" IsEnabled="{x:Bind ViewModel.CanWork, Mode=OneWay}"
+                            AutomationProperties.AutomationId="InventorySkipCapture"/>
+                </Grid>
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <ComboBox x:Name="ScanActionBox" Header="On scan" SelectedIndex="0" SelectionChanged="ScanActionChanged"
+                              HorizontalAlignment="Stretch" IsEnabled="{x:Bind ViewModel.CanWork, Mode=OneWay}" AutomationProperties.AutomationId="InventoryScanAction">
+                        <x:String>Look up</x:String><x:String>Add quantity</x:String><x:String>Remove quantity</x:String>
+                    </ComboBox>
+                    <Button Grid.Column="1" Content="Capture barcode…" VerticalAlignment="Bottom" Click="OpenCapture"
+                            ToolTipService.ToolTip="Capture from a camera, image, clipboard, screen snip, or folder"
+                            IsEnabled="{x:Bind ViewModel.CanWork, Mode=OneWay}" AutomationProperties.AutomationId="InventoryOpenCapture"/>
+                </Grid>
+                <StackPanel x:Name="ScanQuantityFields" Visibility="Collapsed" Spacing="8">
+                    <TextBlock Text="Each scan or Apply updates the item's quantity immediately." TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}"/>
+                    <Grid ColumnSpacing="8">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="96"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                        <TextBox x:Name="ScanAmount" Header="Quantity" Text="1" InputScope="Number"
+                                 IsEnabled="{x:Bind ViewModel.CanWork, Mode=OneWay}" AutomationProperties.AutomationId="InventoryScanQuantity"/>
+                        <TextBox x:Name="ScanReferenceBox" Grid.Column="1" Header="Reference (optional)"
+                                 IsEnabled="{x:Bind ViewModel.CanWork, Mode=OneWay}" AutomationProperties.AutomationId="InventoryScanReference"/>
+                    </Grid>
+                </StackPanel>
             </StackPanel>
-        </Expander>
+        </Border>
         <Expander x:Name="ExcelTools" Grid.Column="1" Header="Excel workbook" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" VerticalAlignment="Top" AutomationProperties.AutomationId="InventoryExcelTools" IsEnabled="{x:Bind ViewModel.CanWork, Mode=OneWay}">
             <StackPanel Spacing="12">
                 <TextBlock Text="{x:Bind ViewModel.ExcelStatus, Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.AutomationId="InventoryExcelStatus"/>
@@ -86,12 +114,17 @@
         <Grid Grid.Row="4" ColumnSpacing="16">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="DetailColumn" Width="320"/></Grid.ColumnDefinitions>
             <Grid RowSpacing="4">
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                <Grid Padding="40,8,12,8" ColumnSpacing="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <Grid Padding="12,4,12,8" ColumnSpacing="12">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <TextBlock Text="{x:Bind ViewModel.Summary, Mode=OneWay}" AutomationProperties.AutomationId="InventorySummary" TextWrapping="Wrap"/>
+                    <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.SelectionSummary, Mode=OneWay}" AutomationProperties.AutomationId="InventorySelection"/>
+                </Grid>
+                <Grid Grid.Row="1" Padding="40,8,12,8" ColumnSpacing="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="100"/><ColumnDefinition Width="100"/></Grid.ColumnDefinitions>
                     <TextBlock Text="Item" FontWeight="SemiBold"/><TextBlock Grid.Column="1" Text="Quantity"/><TextBlock Grid.Column="2" Text="Status"/>
                 </Grid>
-                <ListView x:Name="InventoryList" Grid.Row="1" ItemsSource="{x:Bind ViewModel.Rows}" SelectionMode="Multiple"
+                <ListView x:Name="InventoryList" Grid.Row="2" ItemsSource="{x:Bind ViewModel.Rows}" SelectionMode="Multiple"
                           SelectionChanged="ItemSelected" DoubleTapped="ItemDoubleTapped" ContainerContentChanging="RecordContainerChanging"
                           IsEnabled="{x:Bind ViewModel.CanWork, Mode=OneWay}" AutomationProperties.AutomationId="InventoryList" AutomationProperties.Name="Inventory records">
                     <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/></Style></ListView.ItemContainerStyle>
@@ -107,7 +140,7 @@
                         </DataTemplate>
                     </ListView.ItemTemplate>
                 </ListView>
-                <TextBlock x:Name="EmptyText" Grid.Row="1" Text="No items match this view. Add an item or import an Excel / CSV file from the toolbar menu." TextWrapping="Wrap" MaxWidth="360" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
+                <TextBlock x:Name="EmptyText" Grid.Row="2" Text="No items match this view. Add an item or import an Excel / CSV file from the toolbar menu." TextWrapping="Wrap" MaxWidth="360" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
             </Grid>
             <ScrollViewer x:Name="DetailPane" Grid.Column="1" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Padding="16" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                 <StackPanel Spacing="12">

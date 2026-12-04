@@ -44,6 +44,9 @@
                                Style="{ThemeResource BaseTextBlockStyle}" FontSize="20" />
                     <TextBlock x:Name="FailedDecodeProgressStat" Margin="0,0,0,20" HorizontalAlignment="Center"
                                TextAlignment="Center" TextWrapping="WrapWholeWords" Visibility="Collapsed" />
+                    <Button x:Name="UseInventoryBatchButton" Content="Review codes in Inventory" Click="UseInventoryBatch"
+                            Margin="0,0,0,5" HorizontalAlignment="Stretch" Visibility="Collapsed"
+                            AutomationProperties.AutomationId="UseInventoryBatch"/>
                     <Button x:Name="SaveCsv" HorizontalAlignment="Stretch" Click="SaveCSV" Margin="0,0,0,5">
                         <StackPanel Orientation="Horizontal" Height="Auto" HorizontalAlignment="Stretch">
                             <SymbolIcon Symbol="Save" VerticalAlignment="Stretch" />
@@ -66,6 +69,14 @@
                       ScrollViewer.VerticalScrollMode="Enabled">
             <StackPanel x:Name="ButtonStackPanel" Width="Auto"
                         VerticalAlignment="Top" Height="Auto" HorizontalAlignment="Stretch">
+                <StackPanel x:Name="InventoryCaptureControls" Visibility="Collapsed" Spacing="6" Margin="0,0,0,12">
+                    <TextBlock Text="Capture for Inventory" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                    <Button x:Name="UseInventoryCodeButton" Content="Use in Inventory" Click="UseInventoryCode"
+                            Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" IsEnabled="False"
+                            AutomationProperties.AutomationId="UseInventoryCode"/>
+                    <Button Content="Back to Inventory" Click="CancelInventoryCapture" HorizontalAlignment="Stretch"
+                            AutomationProperties.AutomationId="CancelInventoryCapture"/>
+                </StackPanel>
                 <Button x:Name="DecodeFromSnippingToolButton"
                         ToolTipService.ToolTip="Launch Snipping Tool and decode the captured screenshot."
                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Margin="0,0,0,5"
@@ -163,7 +174,7 @@
 
         <TextBox Grid.Column="1" x:Name="TxtActivityLog" Padding="8,5,8,0" Canvas.ZIndex="0" Margin="0,10,10,50"
                  Height="Auto"
-                 AcceptsReturn="True" TextWrapping="Wrap"
+                 AcceptsReturn="True" TextWrapping="Wrap" TextChanged="CaptureResultChanged"
                  IsEnabled="False" VerticalAlignment="Stretch" HorizontalAlignment="Stretch"
                  ScrollViewer.VerticalScrollBarVisibility="Visible" ScrollViewer.VerticalScrollMode="Enabled"
                  PlaceholderText="Pick a tool on the left or press ctrl+v to paste an image from your clipboard." />

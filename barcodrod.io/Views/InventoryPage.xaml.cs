@@ -1,3 +1,4 @@
+using barcodrod.io.Contracts.Services;
 using barcodrod.io.Core.Inventory;
 using barcodrod.io.Services;
 using barcodrod.io.ViewModels;
@@ -9,8 +10,14 @@ using System.Text;
 using System.Text.Json;
 using Windows.Storage;
 using Windows.Storage.Pickers;
+using Windows.System;
 
 namespace barcodrod.io.Views;
+
+internal sealed record InventoryCaptureRequest(Action<IReadOnlyList<string>> ReturnCodes)
+{
+    public static bool IsValidCode(string text) => !string.IsNullOrWhiteSpace(text) && !text.Trim().Any(char.IsControl);
+}
 
 public sealed partial class InventoryPage : Page
 {
@@ -18,6 +25,8 @@ public sealed partial class InventoryPage : Page
     private bool _dialogOpen;
     private bool _restoringSelection;
     private HashSet<Guid> _selectionBeforeRefresh = [];
+    private Queue<string> _capturedCodes = new();
+    private IReadOnlyList<string>? _pendingCapture;
     public InventoryPage()
     {
         InitializeComponent(); NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Enabled;
@@ -37,19 +46,43 @@ public sealed partial class InventoryPage : Page
         };
         ViewModel.Rows.CollectionChanged += (_, _) => EmptyText.Visibility = ViewModel.Rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
-    private async void PageLoaded(object sender, RoutedEventArgs e) => await ViewModel.InitializeAsync();
+    private async void PageLoaded(object sender, RoutedEventArgs e)
+    {
+        await ViewModel.InitializeAsync();
+        if (_pendingCapture == null) return;
+
+        _capturedCodes = new Queue<string>(_pendingCapture);
+        _pendingCapture = null;
+        SetScanOpen(true);
+        ShowCapturedCode();
+        ViewModel.Report("Review the captured code and press Apply.");
+        ScanCode.Focus(FocusState.Programmatic);
+    }
+    private void PageUnloaded(object sender, RoutedEventArgs e) => SetScanOpen(false);
+
     private void PageSizeChanged(object sender, SizeChangedEventArgs e)
     {
         var wide = e.NewSize.Width >= 1000; DetailColumn.Width = new GridLength(wide ? 320 : 0); DetailPane.Visibility = wide ? Visibility.Visible : Visibility.Collapsed;
-        ToolsScroller.MaxHeight = Math.Clamp(e.NewSize.Height * 0.35, 160, 280);
-        var narrow = e.NewSize.Width < 720;
-        SearchColumn.Width = narrow ? new GridLength(1, GridUnitType.Star) : new GridLength(2, GridUnitType.Star);
-        Grid.SetRow(SearchPanel, 0); Grid.SetColumn(SearchPanel, 0); Grid.SetColumnSpan(SearchPanel, narrow ? 2 : 1);
-        Grid.SetRow(FilterBox, narrow ? 1 : 0); Grid.SetColumn(FilterBox, narrow ? 0 : 1);
-        Grid.SetRow(SortBox, narrow ? 1 : 0); Grid.SetColumn(SortBox, narrow ? 1 : 2);
-        SortColumn.Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-        Grid.SetRow(ExcelTools, narrow ? 1 : 0); Grid.SetColumn(ExcelTools, narrow ? 0 : 1);
-        Grid.SetColumnSpan(ScanTools, narrow ? 2 : 1); Grid.SetColumnSpan(ExcelTools, narrow ? 2 : 1);
+        var narrow = e.NewSize.Width < 780;
+        ToolsScroller.MaxHeight = narrow
+            ? Math.Clamp(e.NewSize.Height - 560, 90, 240)
+            : Math.Clamp(e.NewSize.Height * 0.30, 132, 260);
+        FilterRow.Height = narrow ? GridLength.Auto : new GridLength(0);
+        Grid.SetColumnSpan(SearchBox, narrow ? 3 : 1);
+        Grid.SetRow(FiltersPanel, narrow ? 1 : 0);
+        Grid.SetColumn(FiltersPanel, narrow ? 0 : 1);
+        Grid.SetColumnSpan(FiltersPanel, narrow ? 4 : 2);
+        UpdateToolsLayout(e.NewSize.Width);
+    }
+
+    private void UpdateToolsLayout(double width)
+    {
+        var scanOpen = ScanPanel.Visibility == Visibility.Visible;
+        var sideBySide = scanOpen && width >= 780;
+        Grid.SetColumnSpan(ScanPanel, sideBySide ? 1 : 2);
+        Grid.SetRow(ExcelTools, scanOpen && !sideBySide ? 1 : 0);
+        Grid.SetColumn(ExcelTools, sideBySide ? 1 : 0);
+        Grid.SetColumnSpan(ExcelTools, sideBySide ? 1 : 2);
     }
     private void ItemSelected(object sender, SelectionChangedEventArgs e)
     {
@@ -106,29 +139,137 @@ public sealed partial class InventoryPage : Page
         if (await InventoryDialogs.StockAsync(XamlRoot, current) is not { } movement) return;
         await ViewModel.RunAsync(() => ViewModel.StockAsync(current.Id, movement.Action, movement.Amount, movement.Reference, movement.Note, movement.Destination, movement.Bin), $"{InventoryActions.Name(movement.Action)} recorded for {current.SKU}.");
     });
-    private async void ScanSubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
+    private void SearchSubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
     {
         if (!ViewModel.CanWork || _dialogOpen) return;
         var match = InventoryEngine.Lookup(ViewModel.Service.Store.Snapshot, args.QueryText);
-        if (match == null && ViewModel.ScanAction == "Look up" && !string.IsNullOrWhiteSpace(args.QueryText) && ViewModel.Rows.Count > 0)
+        if (match != null)
+        {
+            RevealItem(match.Id);
+            ViewModel.Report($"Found {match.SKU} · {match.Name}.");
+        }
+        else if (!string.IsNullOrWhiteSpace(args.QueryText))
         {
             if (ViewModel.Rows.Count == 1)
             {
                 InventoryList.SelectedItems.Clear(); InventoryList.SelectedItems.Add(ViewModel.Rows[0]); InventoryList.ScrollIntoView(ViewModel.Rows[0]);
             }
-            ViewModel.Report($"{ViewModel.Rows.Count:N0} matching item(s). Select an item for details, quantity changes, or labels.");
-            return;
+            ViewModel.Report(ViewModel.Rows.Count == 0 ? "No matching items in this view." : $"{ViewModel.Rows.Count:N0} matching item(s).");
         }
-        if (match == null) { ViewModel.Report("No active item matches this item ID or barcode. Check the code or add a new item.", true); return; }
-        if (ViewModel.ScanAction != "Look up")
+    }
+
+    private void ToggleScan(object sender, RoutedEventArgs e)
+    {
+        var open = ScanPanel.Visibility != Visibility.Visible;
+        SetScanOpen(open);
+        if (open) ScanCode.Focus(FocusState.Programmatic);
+    }
+
+    private void SetScanOpen(bool open)
+    {
+        ScanPanel.Visibility = Visible(open);
+        ScanButton.Content = open ? "Close scan" : "Scan barcode";
+        if (!open)
         {
-            if (!double.IsFinite(ViewModel.ScanQuantity) || ViewModel.ScanQuantity <= 0 || ViewModel.ScanQuantity > (double)decimal.MaxValue) { ViewModel.Report("Enter a valid positive scan quantity.", true); return; }
-            if (!await ViewModel.RunAsync(() => ViewModel.StockAsync(match.Id, ViewModel.ScanAction == "Add quantity" ? StockAction.Receive : StockAction.Issue, (decimal)ViewModel.ScanQuantity, ViewModel.ScanReference, "Barcode scan"), $"{ViewModel.ScanAction}: {match.SKU} · {ViewModel.ScanQuantity:0.###}")) return;
+            ScanCode.Text = "";
+            ScanActionBox.SelectedIndex = 0;
+            ScanAmount.Text = "1";
+            ScanReferenceBox.Text = "";
+            _capturedCodes.Clear();
+            CaptureQueueControls.Visibility = Visibility.Collapsed;
         }
-        ViewModel.Filter = "Active items"; ViewModel.Query = "";
-        var row = ViewModel.Rows.FirstOrDefault(i => i.Item.Id == match.Id); InventoryList.SelectedItems.Clear(); if (row != null) { InventoryList.SelectedItems.Add(row); InventoryList.ScrollIntoView(row); }
-        if (ViewModel.ScanAction == "Look up") ViewModel.Report($"Found {match.SKU} · {match.Name}.");
-        SearchBox.Focus(FocusState.Programmatic);
+        UpdateToolsLayout(ActualWidth);
+    }
+
+    private void ScanActionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ScanQuantityFields != null) ScanQuantityFields.Visibility = Visible(ScanActionBox.SelectedIndex > 0);
+    }
+
+    private async void ScanKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != VirtualKey.Enter) return;
+        e.Handled = true;
+        await ApplyScanAsync();
+    }
+
+    private async void ApplyScan(object sender, RoutedEventArgs e) => await ApplyScanAsync();
+
+    private async Task ApplyScanAsync()
+    {
+        if (!ViewModel.CanWork || _dialogOpen || ScanPanel.Visibility != Visibility.Visible) return;
+        var match = InventoryEngine.Lookup(ViewModel.Service.Store.Snapshot, ScanCode.Text);
+        if (match == null)
+        {
+            ViewModel.Report(string.IsNullOrWhiteSpace(ScanCode.Text)
+                ? "Scan, type, or paste a barcode or item ID first."
+                : "No active item matches this barcode or item ID. Check the code or add the item first.", true);
+        }
+        else
+        {
+            var actionIndex = ScanActionBox.SelectedIndex;
+            var applied = true;
+            if (actionIndex == 0)
+            {
+                ViewModel.Report($"Found {match.SKU} · {match.Name}.");
+            }
+            else
+            {
+                if (!decimal.TryParse(ScanAmount.Text.Trim(), NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingSign,
+                                      CultureInfo.CurrentCulture, out var amount) || amount <= 0)
+                {
+                    ViewModel.Report("Enter a valid positive scan quantity.", true);
+                    ScanAmount.Focus(FocusState.Programmatic);
+                    ScanAmount.SelectAll();
+                    return;
+                }
+
+                var action = actionIndex == 1 ? StockAction.Receive : StockAction.Issue;
+                var reference = ScanReferenceBox.Text;
+                applied = await ViewModel.RunAsync(
+                    () => ViewModel.StockAsync(match.Id, action, amount, reference, "Barcode scan"),
+                    $"{InventoryActions.Name(action)}: {match.SKU} · {amount:G29}");
+            }
+
+            if (applied)
+            {
+                RevealItem(match.Id);
+                AdvanceCapturedCode();
+            }
+        }
+
+        if (ScanPanel.Visibility == Visibility.Visible)
+        {
+            ScanCode.Focus(FocusState.Programmatic);
+            ScanCode.SelectAll();
+        }
+    }
+
+    private void OpenCapture(object sender, RoutedEventArgs e)
+    {
+        if (!ViewModel.CanWork || _dialogOpen) return;
+        App.GetService<INavigationService>().NavigateTo("barcodrod.io.ViewModels.DecodeViewModel",
+            new InventoryCaptureRequest(codes => _pendingCapture = codes));
+    }
+
+    private void ShowCapturedCode()
+    {
+        ScanCode.Text = _capturedCodes.TryPeek(out var code) ? code : "";
+        CaptureQueueStatus.Text = $"{_capturedCodes.Count:N0} captured {(_capturedCodes.Count == 1 ? "code" : "codes")} to review";
+        CaptureQueueControls.Visibility = Visible(_capturedCodes.Count > 0);
+    }
+
+    private void AdvanceCapturedCode()
+    {
+        _capturedCodes.TryDequeue(out _);
+        ShowCapturedCode();
+    }
+
+    private void SkipCapturedCode(object sender, RoutedEventArgs e)
+    {
+        AdvanceCapturedCode();
+        ViewModel.Report(_capturedCodes.Count == 0 ? "No captured codes left to review." : "Code skipped.");
+        ScanCode.Focus(FocusState.Programmatic);
     }
     private void SelectAll(object sender, RoutedEventArgs e) => InventoryList.SelectAll();
     private void ClearSelection(object sender, RoutedEventArgs e) => InventoryList.SelectedItems.Clear();

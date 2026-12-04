@@ -14,7 +14,7 @@ Run-Test 'Submitting a name search keeps matching results without changing inven
     if ($before -ne (Get-FileHash -LiteralPath (Join-Path $DataDirectory 'inventory.json')).Hash) { throw 'A name search modified inventory.' }
 }
 Run-Test 'An exact item lookup selects its details with scan tools open at normal height' {
-    Scan $ItemId; Ui @('invoke','InventoryTools','--action','expand','-w',"$mainHwnd") | Out-Null
+    Invoke-UI 'InventoryToggleScan'; Scan $ItemId
     Wait-UI 'InventoryDetailText' -Value ('Item ID  ' + $ItemId)
     Ui @('screenshot','-w',"$mainHwnd",'-o',(Join-Path $OutputDirectory 'inventory-ready.png')) | Out-Null
 }

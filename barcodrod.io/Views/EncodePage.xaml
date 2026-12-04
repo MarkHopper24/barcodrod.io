@@ -184,6 +184,7 @@
 
             <AppBarButton Margin="0,0,0,0" ToolTipService.ToolTip="vCard (Contact Card) Generator"
                           LabelPosition="Collapsed" Label="vCard (Contact Card) Generator" CornerRadius="4"
+                          AutomationProperties.AutomationId="VCardGenerator"
                           AllowFocusOnInteraction="True">
                 <AppBarButton.Icon>
                     <FontIcon Glyph="&#xE77B;" />
